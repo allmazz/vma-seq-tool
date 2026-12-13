@@ -1,7 +1,7 @@
 mod utils;
 mod vma;
 
-use crate::utils::SequentialReader;
+use crate::utils::{ProgressType, SequentialReader};
 use crate::vma::{EXTENT_MAX_SIZE, VMAIndex, write_sequential};
 use clap::{Args, Parser, Subcommand};
 use std::fs::File;
@@ -77,9 +77,9 @@ struct CliArgs {
     /// Size of the buffer in bytes when using sequential scan or reading from stdin. Minimum: 3867136.
     sequential_buffer_size: usize,
 
-    #[arg(short = 'p', long, verbatim_doc_comment)]
-    /// Show a progress bar.
-    progress_bar: bool,
+    #[arg(short = 'p', long, value_enum, default_value = "none", default_missing_value = "bar", num_args = 0..=1, require_equals=true, verbatim_doc_comment)]
+    /// Display progress using a bar or periodic text updates
+    progress: ProgressType,
 
     #[arg(long, verbatim_doc_comment)]
     /// Ignore header and device size limits. Use only if you are certain the input file is not corrupted and you have enough RAM.
@@ -140,9 +140,9 @@ fn rebuild(
     let mut idx = if args.sequential_scan {
         let file_size = input.metadata()?.len();
         let mut r = SequentialReader::new(&mut input, args.sequential_buffer_size);
-        VMAIndex::from_sequential(&mut r, args.progress_bar, file_size, build_index, args.ignore_limits)?
+        VMAIndex::from_sequential(&mut r, &args.progress, file_size, build_index, args.ignore_limits)?
     } else {
-        VMAIndex::from_file(&mut input, args.progress_bar, build_index, args.ignore_limits)?
+        VMAIndex::from_file(&mut input, &args.progress, build_index, args.ignore_limits)?
     };
 
     if !build_index {
@@ -162,13 +162,13 @@ fn rebuild(
 
     if io.is_stdout() {
         let mut stdout = io::stdout().lock();
-        write_sequential(&mut input, &mut stdout, &mut idx, rewrite_uuid, args.progress_bar)?;
+        write_sequential(&mut input, &mut stdout, &mut idx, rewrite_uuid, &args.progress)?;
         stdout.flush()?;
         return Ok(());
     }
 
     let mut file = File::create_new(&io.output)?;
-    write_sequential(&mut input, &mut file, &mut idx, rewrite_uuid, args.progress_bar)?;
+    write_sequential(&mut input, &mut file, &mut idx, rewrite_uuid, &args.progress)?;
     file.sync_all()?;
     Ok(())
 }
@@ -177,14 +177,14 @@ fn index(args: &CliArgs, io: &IOArgs) -> anyhow::Result<VMAIndex> {
     if io.is_stdin() {
         let mut stdin = io::stdin().lock();
         let mut r = SequentialReader::new(&mut stdin, args.sequential_buffer_size);
-        return VMAIndex::from_sequential(&mut r, args.progress_bar, 0, true, args.ignore_limits);
+        return VMAIndex::from_sequential(&mut r, &args.progress, 0, true, args.ignore_limits);
     }
 
     let mut input = File::open(&io.input)?;
     if args.sequential_scan {
         let file_size = input.metadata()?.len();
         let mut r = SequentialReader::new(&mut input, args.sequential_buffer_size);
-        return VMAIndex::from_sequential(&mut r, args.progress_bar, file_size, true, args.ignore_limits);
+        return VMAIndex::from_sequential(&mut r, &args.progress, file_size, true, args.ignore_limits);
     }
-    VMAIndex::from_file(&mut input, args.progress_bar, true, args.ignore_limits)
+    VMAIndex::from_file(&mut input, &args.progress, true, args.ignore_limits)
 }

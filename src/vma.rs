@@ -1,4 +1,4 @@
-use crate::utils::{SequentialReader, get_progress_bar};
+use crate::utils::{Progress, ProgressStage, ProgressType, SequentialReader};
 use anyhow::Context;
 use bincode::{Decode, Encode, decode_from_std_read, encode_into_std_write};
 use byteorder::{BigEndian, ByteOrder, LittleEndian};
@@ -276,7 +276,7 @@ impl VMAIndex {
 
     pub fn from_file(
         file: &mut File,
-        progress_bar: bool,
+        progress_type: &ProgressType,
         build_index: bool,
         ignore_limits: bool,
     ) -> anyhow::Result<Self> {
@@ -294,7 +294,7 @@ impl VMAIndex {
         log::info!("Building index...");
         h.allocate_clusters();
         let file_size = file.metadata()?.len();
-        let progress_bar = get_progress_bar(file_size, progress_bar)?;
+        let mut progress = Progress::new(progress_type, ProgressStage::Index, file_size, h.bytes.len() as u64)?;
 
         let mut extent_header_bytes = [0u8; EXTENT_HEADER_SIZE];
         let mut file_pos = h.bytes.len() as u64;
@@ -305,16 +305,17 @@ impl VMAIndex {
 
             file.seek_relative(to_skip as i64)?;
             file_pos += to_skip;
-            progress_bar.set_position(file_pos);
+            progress.set(file_pos);
         }
 
         h.verify_clusters()?;
+        progress.finish(file_pos);
         Ok(h)
     }
 
     pub fn from_sequential<R: Read>(
         reader: &mut SequentialReader<R>,
-        progress_bar: bool,
+        progress_type: &ProgressType,
         source_size: u64,
         build_index: bool,
         ignore_limits: bool,
@@ -336,7 +337,7 @@ impl VMAIndex {
         }
         log::info!("Building index (sequential scan)...");
         h.allocate_clusters();
-        let progress_bar = get_progress_bar(source_size, progress_bar)?;
+        let mut progress = Progress::new(progress_type, ProgressStage::Index, source_size, h.bytes.len() as u64)?;
 
         let mut source_pos = h.bytes.len() as u64;
         while !reader.empty() {
@@ -348,10 +349,11 @@ impl VMAIndex {
 
             reader.discard(to_skip as usize)?;
             source_pos += to_skip;
-            progress_bar.set_position(source_pos);
+            progress.set(source_pos);
         }
 
         h.verify_clusters()?;
+        progress.finish(source_pos);
         Ok(h)
     }
 
@@ -422,12 +424,12 @@ pub fn write_sequential<W: Write>(
     output: &mut W,
     index: &mut VMAIndex,
     rewrite_uuid: Option<&Uuid>,
-    progress_bar: bool,
+    progress_type: &ProgressType,
 ) -> anyhow::Result<()> {
     log::info!("Rebuilding in sequential order...");
     let mut bytes_written = 0u64;
     let new_size = index.rebuilt_size();
-    let progress_bar = get_progress_bar(new_size, progress_bar)?;
+    let mut progress = Progress::new(progress_type, ProgressStage::Rebuild, new_size, 0)?;
 
     if let Some(rewrite_uuid) = rewrite_uuid {
         index.bytes[8..24].copy_from_slice(rewrite_uuid.as_bytes());
@@ -489,7 +491,7 @@ pub fn write_sequential<W: Write>(
             assert_eq!(offset, EXTENT_HEADER_SIZE + non_empty_blocks as usize * BLOCK_SIZE);
             output.write_all(&extent_buffer[..offset])?;
             bytes_written += offset as u64;
-            progress_bar.set_position(bytes_written);
+            progress.set(bytes_written);
         }
     }
 
@@ -499,5 +501,6 @@ pub fn write_sequential<W: Write>(
         new_size,
         bytes_written
     );
+    progress.finish(bytes_written);
     Ok(())
 }
