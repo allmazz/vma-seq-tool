@@ -8,7 +8,15 @@ use uuid::Uuid;
 
 const BIN: &str = env!("CARGO_BIN_EXE_vma-seq-tool");
 const UUID: &str = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
-const FLAGS: &[&[&str]] = &[&[], &["-s"], &["-p"], &["-p", "-s"]];
+
+const SCAN_FLAGS: &[&[&str]] = &[&[], &["-s"]];
+const PROGRESS_FLAGS: &[&[&str]] = &[&[], &["-p"], &["-p=none"], &["-p=bar"], &["--progress=text"]];
+
+fn flags() -> impl Iterator<Item = Vec<&'static str>> {
+    SCAN_FLAGS
+        .iter()
+        .flat_map(|scan| PROGRESS_FLAGS.iter().map(move |progress| [*scan, *progress].concat()))
+}
 
 fn workspace(prefix: &str) -> TempDir {
     let root = Path::new(env!("CARGO_TARGET_TMPDIR"));
@@ -70,10 +78,10 @@ fn index_matches_for_all_io_modes(#[files("tests/samples/*.vma")] sample: PathBu
     let dir = temp.path();
     check(tool(dir, &[]).arg("index").arg(&sample).arg("index"));
 
-    for flags in FLAGS {
+    for flags in flags() {
         for input in [sample.as_path(), Path::new("-")] {
             for output in ["out", "-"] {
-                let mut command = tool(dir, flags);
+                let mut command = tool(dir, &flags);
                 command.arg("index").arg(input).arg(output);
                 if input == Path::new("-") {
                     command.stdin(File::open(&sample).unwrap());
@@ -111,10 +119,10 @@ fn rebuild_preserves_archive_contents(#[files("tests/samples/*.vma")] sample: Pa
         let expected_uuid = rewrite_uuid.map_or_else(|| archive_uuid(&sample), |uuid| uuid.parse().unwrap());
         assert_eq!(archive_uuid(&dir.join("rebuilt")), expected_uuid, "{command:?}");
 
-        for flags in FLAGS {
+        for flags in flags() {
             for index in [None, Some("index"), Some("-")] {
                 for output in ["out", "-"] {
-                    let mut command = tool(dir, flags);
+                    let mut command = tool(dir, &flags);
                     command.arg("rebuild");
                     if let Some(uuid) = rewrite_uuid {
                         command.args(["-u", uuid]);
@@ -149,9 +157,9 @@ fn rejects_truncated_input(#[case] len: usize) {
     let sample = fs::read("tests/samples/pve9_2_26-one-disk.vma").unwrap();
     fs::write(dir.join("truncated.vma"), &sample[..len]).unwrap();
 
-    for flags in FLAGS {
+    for flags in flags() {
         for input in ["truncated.vma", "-"] {
-            let mut command = tool(dir, flags);
+            let mut command = tool(dir, &flags);
             command.args(["index", input, "out"]);
             if input == "-" {
                 command.stdin(File::open(dir.join("truncated.vma")).unwrap());
@@ -191,8 +199,8 @@ fn accepts_out_of_range_ctime() {
 fn rejects_invalid_arguments(#[case] args: &[&str], #[case] status: i32, #[case] message: &str) {
     let temp = workspace("invalid-arguments-");
     let dir = temp.path();
-    for flags in FLAGS {
-        let mut command = tool(dir, flags);
+    for flags in flags() {
+        let mut command = tool(dir, &flags);
         command.args(args);
         let output = run(&mut command);
         let stderr = String::from_utf8_lossy(&output.stderr);

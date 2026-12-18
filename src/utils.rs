@@ -1,6 +1,11 @@
+use chrono::{SecondsFormat, Utc};
+use humansize::{DECIMAL, format_size};
 use indicatif::{ProgressBar, ProgressStyle};
 use std::io;
-use std::io::Read;
+use std::io::{Read, Write};
+use std::time::{Duration, Instant};
+
+const PROGRESS_TEXT_PRINT_INTERVAL: Duration = Duration::from_secs(5);
 
 pub struct SequentialReader<'a, R> {
     source: &'a mut R,
@@ -101,16 +106,147 @@ impl<'a, R: Read> SequentialReader<'a, R> {
     }
 }
 
-pub fn get_progress_bar(total: u64, show: bool) -> anyhow::Result<ProgressBar> {
-    if !show {
-        return Ok(ProgressBar::hidden());
+#[derive(Clone, clap::ValueEnum)]
+pub enum ProgressType {
+    None,
+    Bar,
+    Text,
+}
+
+enum ProgressState {
+    None,
+    Bar(ProgressBar),
+    Text {
+        total: u64,
+        started_at: Instant,
+        last_printed_at: Instant,
+        last_printed_value: u64,
+    },
+}
+
+#[derive(Debug)]
+pub enum ProgressStage {
+    Index,
+    Rebuild,
+}
+
+pub struct Progress {
+    state: ProgressState,
+    stage: ProgressStage,
+}
+
+impl Progress {
+    pub fn new(kind: &ProgressType, stage: ProgressStage, total: u64, pos: u64) -> anyhow::Result<Self> {
+        match kind {
+            ProgressType::None => Ok(Self {
+                state: ProgressState::None,
+                stage,
+            }),
+            ProgressType::Bar => Ok({
+                let p = ProgressBar::new(total).with_style(
+                    ProgressStyle::with_template(
+                        "{spinner:.green} [{elapsed_precise}] [{bar:40.cyan/blue}] {bytes}/{total_bytes} ({bytes_per_sec}) ETA: {eta}"
+                    )?.progress_chars("=> ")
+                );
+                p.set_position(pos);
+                Self {
+                    state: ProgressState::Bar(p),
+                    stage,
+                }
+            }),
+            ProgressType::Text => Ok({
+                let now = Instant::now();
+                let mut p = Self {
+                    state: ProgressState::Text {
+                        total,
+                        started_at: now,
+                        last_printed_at: now,
+                        last_printed_value: pos,
+                    },
+                    stage,
+                };
+                p.set_impl(pos, true);
+                p
+            }),
+        }
     }
 
-    Ok(ProgressBar::new(total).with_style(
-        ProgressStyle::with_template(
-            "{spinner:.green} [{elapsed_precise}] [{bar:40.cyan/blue}] {bytes}/{total_bytes} ({bytes_per_sec}) ETA: {eta}"
-        )?.progress_chars("=> ")
-    ))
+    pub fn set(&mut self, value: u64) {
+        self.set_impl(value, false);
+    }
+
+    pub fn finish(&mut self, value: u64) {
+        match &mut self.state {
+            ProgressState::None => {}
+            ProgressState::Bar(bar) => bar.finish(),
+            ProgressState::Text { last_printed_value, .. } => {
+                if *last_printed_value != value {
+                    self.set_impl(value, true);
+                }
+            }
+        }
+    }
+
+    fn set_impl(&mut self, value: u64, force: bool) {
+        match &mut self.state {
+            ProgressState::None => {}
+            ProgressState::Bar(bar) => bar.set_position(value),
+            ProgressState::Text {
+                total,
+                started_at,
+                last_printed_at,
+                last_printed_value,
+            } => {
+                let now = Instant::now();
+                let since_last_print = now.duration_since(*last_printed_at);
+                if force || since_last_print >= PROGRESS_TEXT_PRINT_INTERVAL {
+                    let speed = if since_last_print.is_zero() {
+                        0
+                    } else {
+                        (value.saturating_sub(*last_printed_value) as f64 / since_last_print.as_secs_f64()) as u64
+                    };
+
+                    if *total > 0 {
+                        let _ = writeln!(
+                            io::stderr(),
+                            "[{} {:?}] {:.2}% ({}/{}) done in {} at {}/s",
+                            Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true),
+                            self.stage,
+                            value as f64 / *total as f64 * 100.0,
+                            format_size(value, DECIMAL),
+                            format_size(*total, DECIMAL),
+                            format_duration(now.duration_since(*started_at)),
+                            format_size(speed, DECIMAL),
+                        );
+                    } else {
+                        let _ = writeln!(
+                            io::stderr(),
+                            "[{} {:?}] {} done in {} at {}/s",
+                            Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true),
+                            self.stage,
+                            format_size(value, DECIMAL),
+                            format_duration(now.duration_since(*started_at)),
+                            format_size(speed, DECIMAL),
+                        );
+                    }
+
+                    *last_printed_at = now;
+                    *last_printed_value = value;
+                }
+            }
+        }
+    }
+}
+
+fn format_duration(duration: Duration) -> String {
+    let secs = duration.as_secs();
+    let (h, m, s) = (secs / 3600, secs % 3600 / 60, secs % 60);
+
+    match (h, m, s) {
+        (0, 0, s) => format!("{s}s"),
+        (0, m, s) => format!("{m}m{s}s"),
+        (h, m, s) => format!("{h}h{m}m{s}s"),
+    }
 }
 
 #[cfg(test)]
