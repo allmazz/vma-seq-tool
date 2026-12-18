@@ -73,7 +73,14 @@ struct CliArgs {
     /// be slow on HDDs. Ignored when reading from stdin.
     sequential_scan: bool,
 
-    #[arg(short = 'b', long, value_name = "bytes", default_value = "8388608", require_equals=true, verbatim_doc_comment)]
+    #[arg(
+        short = 'b',
+        long,
+        value_name = "bytes",
+        default_value = "8388608",
+        require_equals = true,
+        verbatim_doc_comment
+    )]
     /// Size of the buffer in bytes when using sequential scan or reading from stdin. Minimum: 3867136.
     sequential_buffer_size: usize,
 
